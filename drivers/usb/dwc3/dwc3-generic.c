@@ -711,6 +711,44 @@ int dwc3_glue_remove(struct udevice *dev)
 	return 0;
 }
 
+/*
+ * Exynos7420: the width of the UTMI bus follows the core's revision, as in
+ * Samsung's own driver, and the reference clock is 24 MHz.
+ */
+static void dwc3_exynos7_glue_configure(struct udevice *dev, int index,
+					enum usb_dr_mode mode)
+{
+	struct udevice *child;
+	void __iomem *regs;
+	u32 id, phycfg;
+
+	if (device_find_first_child(dev, &child) || !child)
+		return;
+	regs = dev_remap_addr(child);
+	if (!regs)
+		return;
+
+	id = readl(regs + DWC3_GSNPSID);
+	printf("USB:   DWC3 %08x\n", id);
+
+	if ((id & 0xffff) <= 0x210a)
+		phycfg = DWC3_GUSB2PHYCFG_PHYIF(UTMI_PHYIF_16_BIT) |
+			 DWC3_GUSB2PHYCFG_USBTRDTIM(USBTRDTIM_UTMI_16_BIT);
+	else
+		phycfg = DWC3_GUSB2PHYCFG_PHYIF(UTMI_PHYIF_8_BIT) |
+			 DWC3_GUSB2PHYCFG_USBTRDTIM(USBTRDTIM_UTMI_8_BIT);
+	clrsetbits_le32(regs + DWC3_GUSB2PHYCFG(0),
+			DWC3_GUSB2PHYCFG_PHYIF_MASK |
+			DWC3_GUSB2PHYCFG_USBTRDTIM_MASK, phycfg);
+
+	/* REFCLKPER: 41 ns */
+	clrsetbits_le32(regs + DWC3_GUCTL, GENMASK(31, 22), 41 << 22);
+}
+
+static const struct dwc3_glue_ops exynos7_ops = {
+	.glue_configure = dwc3_exynos7_glue_configure,
+};
+
 static const struct udevice_id dwc3_glue_ids[] = {
 	{ .compatible = "xlnx,zynqmp-dwc3" },
 	{ .compatible = "xlnx,versal-dwc3" },
@@ -729,6 +767,7 @@ static const struct udevice_id dwc3_glue_ids[] = {
 	{ .compatible = "fsl,imx8mp-dwc3", .data = (ulong)&imx8mp_ops },
 	{ .compatible = "fsl,imx8mq-dwc3" },
 	{ .compatible = "intel,tangier-dwc3" },
+	{ .compatible = "samsung,exynos7-dwusb3", .data = (ulong)&exynos7_ops },
 	{ .compatible = "samsung,exynos7870-dwusb3" },
 	{ .compatible = "samsung,exynos850-dwusb3" },
 	{ }

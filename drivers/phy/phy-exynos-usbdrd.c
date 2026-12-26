@@ -149,7 +149,16 @@
 #define KHZ					1000
 #define MHZ					(KHZ * KHZ)
 
+/* Exynos7 (7420): the Exynos5 layout, and this one for power-down */
+#define EXYNOS5_DRD_PHYPIPE			0x0c
+#define PHYPIPE_PHY_CLOCK_SEL			BIT(4)
+
+#define EXYNOS5_DRD_PHYTEST			0x28
+#define PHYTEST_POWERDOWN_SSP			BIT(3)
+#define PHYTEST_POWERDOWN_HSP			BIT(2)
+
 enum exynos_usbdrd_phy_variant {
+	EXYNOS7_USBDRD_PHY,
 	EXYNOS7870_USBDRD_PHY,
 	EXYNOS850_USBDRD_PHY,
 };
@@ -224,6 +233,79 @@ static unsigned int exynos_rate_to_clk(unsigned long rate, u32 *reg)
 	}
 
 	return 0;
+}
+
+static void exynos7_usbdrd_phy_power_down(void __iomem *regs_base)
+{
+	setbits_le32(regs_base + EXYNOS5_DRD_PHYTEST,
+		     PHYTEST_POWERDOWN_SSP | PHYTEST_POWERDOWN_HSP);
+	writel(PHYUTMI_OTGDISABLE | PHYUTMI_FORCESUSPEND | PHYUTMI_FORCESLEEP,
+	       regs_base + EXYNOS5_DRD_PHYUTMI);
+	clrsetbits_le32(regs_base + EXYNOS5_DRD_PHYCLKRST,
+			PHYCLKRST_COMMONONN | PHYCLKRST_REF_SSP_EN | PHYCLKRST_SSC_EN,
+			PHYCLKRST_PORTRESET);
+}
+
+/*
+ * Both halves of the PHY: the SuperSpeed one shares its PLL and reset. The
+ * sequence is that of the Galaxy S6 port in yaxiaiyuting/sad-linux
+ * (loader/0001-uniloader-g9209-full.patch), run on an SM-G9209.
+ */
+static void exynos7_usbdrd_phy_init(struct phy *phy)
+{
+	struct exynos_usbdrd_phy *phy_drd = dev_get_priv(phy->dev);
+	void __iomem *regs_base = phy_drd->reg_phy;
+	struct clk clk;
+	u32 reg;
+
+	/* The registers answer only while the PHY isn't isolated. */
+	clk_prepare_enable(phy_drd->core_clk);
+	exynos_usbdrd_phy_isol(phy_drd, false);
+	mdelay(2);
+
+	/*
+	 * The previous bootloader may have left the PHY running. Its PLL locks
+	 * again only after it was really off.
+	 */
+	exynos7_usbdrd_phy_power_down(regs_base);
+	mdelay(5);
+
+	clrbits_le32(regs_base + EXYNOS5_DRD_PHYTEST,
+		     PHYTEST_POWERDOWN_SSP | PHYTEST_POWERDOWN_HSP);
+	udelay(500);
+
+	clrbits_le32(regs_base + EXYNOS5_DRD_PHYUTMI, GENMASK(6, 0));
+	setbits_le32(regs_base + EXYNOS5_DRD_PHYPIPE, PHYPIPE_PHY_CLOCK_SEL);
+	clrbits_le32(regs_base + EXYNOS5_DRD_PHYPARAM0, PHYPARAM0_REF_USE_PAD);
+	clrsetbits_le32(regs_base + EXYNOS5_DRD_LINKSYSTEM, LINKSYSTEM_FLADJ,
+			LINKSYSTEM_XHCI_VERSION_CONTROL |
+			FIELD_PREP(LINKSYSTEM_FLADJ, 0x20));
+
+	reg = readl(regs_base + EXYNOS5_DRD_PHYCLKRST);
+	reg &= ~(PHYCLKRST_EN_UTMISUSPEND | PHYCLKRST_SSC_REFCLKSEL |
+		 PHYCLKRST_SSC_RANGE | PHYCLKRST_REF_CLKDIV2 |
+		 PHYCLKRST_MPLL_MULTIPLIER | PHYCLKRST_FSEL_PIPE |
+		 PHYCLKRST_FSEL_UTMI | PHYCLKRST_REFCLKSEL);
+	reg |= PHYCLKRST_COMMONONN | PHYCLKRST_PORTRESET | PHYCLKRST_RETENABLEN |
+	       PHYCLKRST_REF_SSP_EN | PHYCLKRST_SSC_EN |
+	       FIELD_PREP(PHYCLKRST_REFCLKSEL, PHYCLKRST_REFCLKSEL_PAD_REFCLK) |
+	       FIELD_PREP(PHYCLKRST_FSEL_UTMI, phy_drd->extrefclk) |
+	       FIELD_PREP(PHYCLKRST_MPLL_MULTIPLIER,
+			  PHYCLKRST_MPLL_MULTIPLIER_24MHZ_REF) |
+	       FIELD_PREP(PHYCLKRST_SSC_REFCLKSEL, 0x88);
+	writel(reg, regs_base + EXYNOS5_DRD_PHYCLKRST);
+	udelay(100);
+
+	reg &= ~PHYCLKRST_PORTRESET;
+	writel(reg, regs_base + EXYNOS5_DRD_PHYCLKRST);
+	mdelay(1);
+
+	/* The controller runs from the PHY's clocks now that they are there. */
+	if (!clk_get_by_name(phy->dev, "phy_utmi", &clk))
+		clk_enable(&clk);
+	if (!clk_get_by_name(phy->dev, "phy_pipe", &clk))
+		clk_enable(&clk);
+	udelay(100);
 }
 
 static void exynos7870_usbdrd_utmi_init(struct phy *phy)
@@ -481,6 +563,9 @@ static int exynos_usbdrd_phy_init(struct phy *phy)
 		return ret;
 
 	switch (phy_drd->variant) {
+	case EXYNOS7_USBDRD_PHY:
+		exynos7_usbdrd_phy_init(phy);
+		break;
 	case EXYNOS7870_USBDRD_PHY:
 		exynos7870_usbdrd_utmi_init(phy);
 		break;
@@ -506,6 +591,9 @@ static int exynos_usbdrd_phy_exit(struct phy *phy)
 		return ret;
 
 	switch (phy_drd->variant) {
+	case EXYNOS7_USBDRD_PHY:
+		exynos7_usbdrd_phy_power_down(phy_drd->reg_phy);
+		break;
 	case EXYNOS7870_USBDRD_PHY:
 		exynos7870_usbdrd_utmi_exit(phy);
 		break;
@@ -616,6 +704,10 @@ static const struct phy_ops exynos_usbdrd_phy_ops = {
 };
 
 static const struct udevice_id exynos_usbdrd_phy_of_match[] = {
+	{
+		.compatible = "samsung,exynos7-usbdrd-phy",
+		.data = EXYNOS7_USBDRD_PHY,
+	},
 	{
 		.compatible = "samsung,exynos7870-usbdrd-phy",
 		.data = EXYNOS7870_USBDRD_PHY,
