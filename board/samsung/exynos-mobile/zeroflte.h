@@ -4,5 +4,6 @@
 
 void zeroflte_early_init(void);
 void zeroflte_misc_init(void);
+void zeroflte_find_kernel(const void *fdt);
 
 #endif

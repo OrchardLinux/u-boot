@@ -7,13 +7,20 @@
  * (loader/0001-uniloader-g9209-full.patch), run there on an SM-G9209.
  */
 
+#include <env.h>
+#include <fastboot.h>
+#include <lmb.h>
 #include <stdio.h>
+#include <asm/global_data.h>
 #include <asm/io.h>
 #include <linux/bitops.h>
 #include <linux/delay.h>
 #include <linux/errno.h>
+#include <linux/libfdt.h>
 
 #include "zeroflte.h"
+
+DECLARE_GLOBAL_DATA_PTR;
 
 #define DECON_TRIGGER		0x139306b0UL	/* DECON_INT + HW_SW_TRIG_CONTROL */
 
@@ -21,12 +28,23 @@
 #define WDT_WTCON		0x10020000UL
 #define WDT_WTCLRINT		0x1002000cUL
 
+/* What S-Boot does after a reset: a magic word, then a mode. */
+#define PMU_INFORM2		0x105c0808UL
+#define PMU_INFORM3		0x105c080cUL
+#define REBOOT_MAGIC		0x12345678
+#define REBOOT_DOWNLOAD		0x12345671
+#define REBOOT_BOOTLOADER	0x1234567d
+
 /*
  * The Cortex-A57 cluster's debug block. Samsung's kernel wakes it before it
  * starts the first of those cores; without that, PSCI's CPU_ON hangs.
  */
 #define PMU_ATLAS_DBG		0x105c2440UL
 #define PMU_ATLAS_DBG_WAKEUP		GENMASK(17, 16)
+
+#define GPA0_CON		0x10580000UL
+#define GPA0_DAT		0x10580004UL
+#define VOLUME_DOWN		3
 
 #define GPD2_CON		0x134700e0UL
 #define GPD2_DAT		0x134700e4UL
@@ -197,4 +215,69 @@ void zeroflte_misc_init(void)
 
 	clrsetbits_le32(GPD2_DAT, bits, dat & bits);
 	clrsetbits_le32(GPD2_CON, pins, con & pins);
+}
+
+/* "reboot bootloader": into S-Boot's download mode, which writes U-Boot. */
+int fastboot_set_reboot_flag(enum fastboot_reboot_reason reason)
+{
+	if (reason != FASTBOOT_REBOOT_REASON_BOOTLOADER)
+		return -ENOSYS;
+
+	writel(REBOOT_MAGIC, PMU_INFORM2);
+	writel(REBOOT_DOWNLOAD, PMU_INFORM3);
+
+	return 0;
+}
+
+/*
+ * An installed system's kernel lies beside U-Boot in the boot partition, as
+ * the RAM disk of S-Boot's image: an Android boot image of its own, which
+ * S-Boot loads and names in the device tree it hands over. Volume Down held
+ * at the start asks for fastboot instead.
+ */
+void zeroflte_find_kernel(const void *fdt)
+{
+	const fdt32_t *start, *end;
+	int chosen, start_len, end_len;
+	phys_addr_t from, to;
+
+	if (fdt_check_header(fdt))
+		return;
+	chosen = fdt_path_offset(fdt, "/chosen");
+	if (chosen < 0)
+		return;
+	start = fdt_getprop(fdt, chosen, "linux,initrd-start", &start_len);
+	end = fdt_getprop(fdt, chosen, "linux,initrd-end", &end_len);
+	if (!start || !end || start_len != end_len)
+		return;
+	if (start_len == sizeof(u64)) {
+		from = fdt64_to_cpu(*(const fdt64_t *)start);
+		to = fdt64_to_cpu(*(const fdt64_t *)end);
+	} else if (start_len == sizeof(u32)) {
+		from = fdt32_to_cpu(*start);
+		to = fdt32_to_cpu(*end);
+	} else {
+		return;
+	}
+
+	env_set_hex("fastboot.ramdisk-start", from);
+	env_set_hex("fastboot.ramdisk-end", to);
+	if (from < gd->ram_base || to <= from + 8 ||
+	    to > gd->ram_base + gd->ram_size || memcmp((void *)from, "ANDROID!", 8))
+		return;
+	if (lmb_alloc_mem(LMB_MEM_ALLOC_ADDR, 0, &from, to - from, LMB_NONE)) {
+		printf("The installed kernel's memory is taken\n");
+		return;
+	}
+
+	/* Linux's "reboot bootloader": fastboot, this once. */
+	if (readl(PMU_INFORM3) == REBOOT_BOOTLOADER) {
+		writel(0, PMU_INFORM3);
+		return;
+	}
+
+	clrbits_le32(GPA0_CON, PIN_CON(VOLUME_DOWN));
+	udelay(10);
+	if (readl(GPA0_DAT) & BIT(VOLUME_DOWN))
+		env_set_hex("kernel_image", from);
 }

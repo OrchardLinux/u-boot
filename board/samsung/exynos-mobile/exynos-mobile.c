@@ -402,6 +402,7 @@ int misc_init_r(void)
 
 	if (IS_ENABLED(CONFIG_EXYNOS_MOBILE_ZEROFLTE)) {
 		zeroflte_misc_init();
+		zeroflte_find_kernel((void *)get_prev_bl_fdt_addr());
 	}
 
 	ret = exynos_blk_env_setup();
