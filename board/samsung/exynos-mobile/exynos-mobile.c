@@ -143,7 +143,8 @@ static void exynos_env_setup(void)
 		/* Read the cmdline property which stores the serial number. */
 		ret = cmdline_get_arg(bootargs, "androidboot.serialno", &offset);
 		if (ret > 0) {
-			strlcpy(buf, bootargs + offset, ret);
+			strlcpy(buf, bootargs + offset,
+				min_t(size_t, ret + 1, sizeof(buf)));
 			env_set("serial#", buf);
 		}
 	}
