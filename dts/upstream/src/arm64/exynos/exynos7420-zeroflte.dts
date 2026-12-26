@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: GPL-2.0
+/* Samsung Galaxy S6 (SM-G920F, zeroflte): what U-Boot needs of it. */
+
+/dts-v1/;
+#include "exynos7.dtsi"
+
+/ {
+	model = "Samsung Galaxy S6 (SM-G920F)";
+	compatible = "samsung,zeroflte", "samsung,exynos7420", "samsung,exynos7";
+
+	/* S-Boot picks the tree by these. */
+	model_info-chip = <7420>;
+	model_info-platform = "android";
+	model_info-subtype = "samsung";
+	model_info-hw_rev = <0>;
+	model_info-hw_rev_end = <255>;
+
+	chosen {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		framebuffer@e2a00000 {
+			compatible = "simple-framebuffer";
+			reg = <0x0 0xe2a00000 0x0 (1440 * 2560 * 4)>;
+			width = <1440>;
+			height = <2560>;
+			stride = <(1440 * 4)>;
+			format = "a8r8g8b8";
+		};
+	};
+
+	/*
+	 * Of the 3 GiB, only what lies below the firmware's video memory
+	 * (0xe2600000 up); the last 24 MiB of the rest are the secure
+	 * firmware's own, and touching them is an external abort.
+	 */
+	memory@40000000 {
+		device_type = "memory";
+		reg = <0x0 0x40000000 0x0 0xa2600000>;
+	};
+
+	timer {
+		clock-frequency = <24000000>;
+	};
+};
+
+&fin_pll {
+	clock-frequency = <24000000>;
+};
+
+&usbdrd {
+	/* The PHY has to run before the controller's registers are used. */
+	phys = <&usbdrd_phy 0>;
+	phy-names = "usb3-phy";
+
+	usb@0 {
+		dr_mode = "peripheral";
+		maximum-speed = "high-speed";
+		phys = <&usbdrd_phy 0>;
+		phy-names = "usb2-phy";
+		snps,dis_u2_susphy_quirk;
+		snps,dis_u3_susphy_quirk;
+		snps,dis_enblslpm_quirk;
+	};
+};

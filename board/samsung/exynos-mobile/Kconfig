@@ -15,4 +15,11 @@ config SYS_CONFIG_NAME
 config SYS_VENDOR
 	default "samsung"
 
+config EXYNOS_MOBILE_ZEROFLTE
+	bool "Samsung Galaxy S6 (zeroflte, Exynos 7420)"
+	help
+	  What the Galaxy S6 needs before U-Boot can use its screen and USB:
+	  the display's refresh trigger, the firmware's watchdog and the
+	  MAX77843's USB switch.
+
 endif # TARGET_EXYNOS_MOBILE

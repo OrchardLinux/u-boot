@@ -21,6 +21,8 @@
 #include <stdbool.h>
 #include <string.h>
 
+#include "zeroflte.h"
+
 DECLARE_GLOBAL_DATA_PTR;
 
 #define lmb_alloc(size, addr) \
@@ -354,6 +356,9 @@ int board_early_init_f(void)
 	exynos_parse_dram_banks(gd->fdt_blob);
 	exynos_map_framebuffer(gd->fdt_blob);
 
+	if (IS_ENABLED(CONFIG_EXYNOS_MOBILE_ZEROFLTE))
+		zeroflte_early_init();
+
 	return 0;
 }
 
@@ -394,6 +399,10 @@ int misc_init_r(void)
 	int ret;
 
 	exynos_env_setup();
+
+	if (IS_ENABLED(CONFIG_EXYNOS_MOBILE_ZEROFLTE)) {
+		zeroflte_misc_init();
+	}
 
 	ret = exynos_blk_env_setup();
 	if (ret && ret != -ENODEV)
