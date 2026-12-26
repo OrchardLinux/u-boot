@@ -44,7 +44,7 @@ struct efi_capsule_update_info update_info = {
  * peripheral block, and a sentinel at the end. This is filled in
  * dynamically.
  */
-static struct mm_region exynos_mem_map[CONFIG_NR_DRAM_BANKS + 2] = {
+static struct mm_region exynos_mem_map[CONFIG_NR_DRAM_BANKS + 3] = {
 	{
 		/* Peripheral MMIO block */
 		.virt = 0x10000000UL,
@@ -127,6 +127,36 @@ static void exynos_parse_dram_banks(const void *fdt_base)
 			index++;
 		}
 	}
+}
+
+/*
+ * A framebuffer outside the DRAM banks (memory U-Boot must not use) still has
+ * to be mapped to be drawn on.
+ */
+static void exynos_map_framebuffer(const void *fdt_base)
+{
+	struct mm_region *region = &mem_map[1];
+	u64 addr, size = 0;
+	int node;
+
+	node = fdt_node_offset_by_compatible(fdt_base, -1, "simple-framebuffer");
+	if (node < 0)
+		return;
+	addr = fdtdec_get_addr_size_auto_noparent(fdt_base, node, "reg", 0,
+						  &size, false);
+	if (addr == FDT_ADDR_T_NONE || !size)
+		return;
+
+	for (; region->size; region++) {
+		if (addr >= region->phys && addr < region->phys + region->size)
+			return;
+	}
+
+	region->phys = ALIGN_DOWN(addr, SZ_2M);
+	region->virt = region->phys;
+	region->size = ALIGN(addr + size, SZ_2M) - region->phys;
+	region->attrs = PTE_BLOCK_MEMTYPE(MT_NORMAL_NC) | PTE_BLOCK_NON_SHARE |
+			PTE_BLOCK_PXN | PTE_BLOCK_UXN;
 }
 
 static void exynos_env_setup(void)
@@ -263,11 +293,10 @@ static int exynos_fastboot_setup(void)
 	}
 	env_set_hex("fastboot_addr_r", addr);
 
-	blk_dev = blk_get_dev("mmc", CONFIG_FASTBOOT_FLASH_MMC_DEV);
-	if (!blk_dev) {
-		log_err("%s: required mmc device not available\n", __func__);
-		return -ENODEV;
-	}
+	/* Without storage (UFS has no driver yet), fastboot starts from RAM. */
+	blk_dev = blk_get_dev("mmc", 0);
+	if (!blk_dev)
+		return 0;
 
 	strcpy(buf, "fastboot_partition_alias_");
 	offset = strlen(buf);
@@ -323,6 +352,7 @@ int timer_init(void)
 int board_early_init_f(void)
 {
 	exynos_parse_dram_banks(gd->fdt_blob);
+	exynos_map_framebuffer(gd->fdt_blob);
 
 	return 0;
 }
@@ -366,7 +396,7 @@ int misc_init_r(void)
 	exynos_env_setup();
 
 	ret = exynos_blk_env_setup();
-	if (ret)
+	if (ret && ret != -ENODEV)
 		return ret;
 
 	return exynos_fastboot_setup();
