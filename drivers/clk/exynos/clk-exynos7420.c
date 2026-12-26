@@ -9,6 +9,7 @@
 #include <errno.h>
 #include <clk-uclass.h>
 #include <asm/io.h>
+#include <linux/bitops.h>
 #include <div64.h>
 #include <dt-bindings/clock/exynos7420-clk.h>
 
@@ -249,4 +250,145 @@ U_BOOT_DRIVER(exynos7420_clk_peric1) = {
 	.id = UCLASS_CLK,
 	.of_match = exynos7420_clk_peric1_compat,
 	.ops = &exynos7420_clk_peric1_ops,
+};
+
+/*
+ * CMU_TOP1 and CMU_FSYS0: only the gates and muxes the USB 3.0 DRD controller
+ * and its PHY need. Register and bit names as in Linux's clk-exynos7.c.
+ */
+#define ENABLE_ACLK_TOP13		0x080c
+#define ENABLE_SCLK_TOP1_FSYS0		0x0a24
+#define MUX_SEL_FSYS00			0x0200
+#define MUX_SEL_FSYS01			0x0204
+#define MUX_SEL_FSYS02			0x0208
+#define ENABLE_ACLK_FSYS00		0x0800
+#define ENABLE_ACLK_FSYS01		0x0804
+#define ENABLE_SCLK_FSYS01		0x0a04
+#define ENABLE_SCLK_FSYS02		0x0a08
+#define ENABLE_SCLK_FSYS04		0x0a10
+
+struct exynos7420_clk_gates_priv {
+	void __iomem *base;
+};
+
+static int exynos7420_clk_gates_probe(struct udevice *dev)
+{
+	struct exynos7420_clk_gates_priv *priv = dev_get_priv(dev);
+
+	priv->base = dev_read_addr_ptr(dev);
+
+	return priv->base ? 0 : -EINVAL;
+}
+
+static int exynos7420_top1_enable(struct clk *clk)
+{
+	struct exynos7420_clk_gates_priv *priv = dev_get_priv(clk->dev);
+
+	switch (clk->id) {
+	case DOUT_ACLK_FSYS0_200:
+	case CLK_ACLK_FSYS0_200:
+		/* aclk_fsys0_200, and sclk_usbdrd300, which has no id */
+		setbits_le32(priv->base + ENABLE_ACLK_TOP13, BIT(28));
+		setbits_le32(priv->base + ENABLE_SCLK_TOP1_FSYS0, BIT(28));
+		return 0;
+	default:
+		return -ENOENT;
+	}
+}
+
+static const struct clk_ops exynos7420_clk_top1_ops = {
+	.enable		= exynos7420_top1_enable,
+};
+
+static int exynos7420_fsys0_enable(struct clk *clk)
+{
+	struct exynos7420_clk_gates_priv *priv = dev_get_priv(clk->dev);
+	struct clk parent;
+	int ret;
+
+	ret = clk_get_by_index(clk->dev, 1, &parent);
+	if (ret)
+		return ret;
+	ret = clk_enable(&parent);
+	if (ret)
+		return ret;
+
+	switch (clk->id) {
+	case ACLK_AXIUS_USBDRD30X_FSYS0X:
+	case ACLK_USBDRD300:
+		/* Both buses, and the link's AHB (ACLK_AHB_USBLINKH) */
+		setbits_le32(priv->base + MUX_SEL_FSYS00, BIT(24));
+		setbits_le32(priv->base + ENABLE_ACLK_FSYS00, BIT(19) | BIT(29));
+		setbits_le32(priv->base + ENABLE_ACLK_FSYS01, BIT(29));
+		return 0;
+	case SCLK_USBDRD300_SUSPENDCLK:
+		setbits_le32(priv->base + MUX_SEL_FSYS01, BIT(28));
+		setbits_le32(priv->base + ENABLE_SCLK_FSYS01, BIT(4));
+		return 0;
+	case SCLK_USBDRD300_REFCLK:
+		setbits_le32(priv->base + ENABLE_SCLK_FSYS01, BIT(8));
+		return 0;
+	case OSCCLK_PHY_CLKOUT_USB30_PHY:
+		setbits_le32(priv->base + ENABLE_SCLK_FSYS04, BIT(28));
+		return 0;
+	/* These come out of the PHY: enable them once it runs. */
+	case PHYCLK_USBDRD300_UDRD30_PIPE_PCLK_USER:
+		setbits_le32(priv->base + ENABLE_SCLK_FSYS02, BIT(24));
+		setbits_le32(priv->base + MUX_SEL_FSYS02, BIT(24));
+		return 0;
+	case PHYCLK_USBDRD300_UDRD30_PHYCLK_USER:
+		setbits_le32(priv->base + ENABLE_SCLK_FSYS02, BIT(28));
+		setbits_le32(priv->base + MUX_SEL_FSYS02, BIT(28));
+		return 0;
+	default:
+		return -ENOENT;
+	}
+}
+
+static ulong exynos7420_fsys0_get_rate(struct clk *clk)
+{
+	struct clk fin_pll;
+	int ret;
+
+	switch (clk->id) {
+	case SCLK_USBDRD300_REFCLK:
+	case OSCCLK_PHY_CLKOUT_USB30_PHY:
+		ret = clk_get_by_index(clk->dev, 0, &fin_pll);
+		return ret ? ret : clk_get_rate(&fin_pll);
+	default:
+		return -ENOENT;
+	}
+}
+
+static const struct clk_ops exynos7420_clk_fsys0_ops = {
+	.enable		= exynos7420_fsys0_enable,
+	.get_rate	= exynos7420_fsys0_get_rate,
+};
+
+static const struct udevice_id exynos7420_clk_top1_compat[] = {
+	{ .compatible = "samsung,exynos7-clock-top1" },
+	{ }
+};
+
+U_BOOT_DRIVER(exynos7420_clk_top1) = {
+	.name = "exynos7420-clock-top1",
+	.id = UCLASS_CLK,
+	.of_match = exynos7420_clk_top1_compat,
+	.probe = exynos7420_clk_gates_probe,
+	.priv_auto	= sizeof(struct exynos7420_clk_gates_priv),
+	.ops = &exynos7420_clk_top1_ops,
+};
+
+static const struct udevice_id exynos7420_clk_fsys0_compat[] = {
+	{ .compatible = "samsung,exynos7-clock-fsys0" },
+	{ }
+};
+
+U_BOOT_DRIVER(exynos7420_clk_fsys0) = {
+	.name = "exynos7420-clock-fsys0",
+	.id = UCLASS_CLK,
+	.of_match = exynos7420_clk_fsys0_compat,
+	.probe = exynos7420_clk_gates_probe,
+	.priv_auto	= sizeof(struct exynos7420_clk_gates_priv),
+	.ops = &exynos7420_clk_fsys0_ops,
 };
