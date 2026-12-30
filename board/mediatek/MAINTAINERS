@@ -32,3 +32,10 @@ S:	Maintained
 F:	configs/mt8195.config
 F:	configs/mt8395_genio_1200_evk_defconfig
 F:	configs/mt8395_genio_1200_evk_ufs_defconfig
+
+Amazon Fire HD 8 / HD 8 Plus (2020)
+M:	Shashwath <shashwath.manjunath@gmail.com>
+S:	Maintained
+F:	board/mediatek/onyx/
+F:	configs/onyx_defconfig
+F:	doc/board/mediatek/onyx.rst
